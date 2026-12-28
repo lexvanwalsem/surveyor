@@ -168,7 +168,7 @@ test('exportStore returns schemaVersion 1, omits valueIndex, filters calls and c
   // Full export without localSession
   const fullSafe = exportStore(store);
   assert.equal(fullSafe.schemaVersion, 1);
-  assert.equal(fullSafe.surveyorVersion, '0.16.0');
+  assert.equal(fullSafe.surveyorVersion, '0.17.0');
   assert.equal(fullSafe.valueIndex, undefined);
   assert.equal(fullSafe.localSession, undefined);
   assert.equal(Object.keys(fullSafe.endpoints).length, 3);
