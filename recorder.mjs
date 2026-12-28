@@ -18,6 +18,12 @@ const MAX_INDEX = 3000; // id-like values remembered for the data flow
 const MAX_FOUND = 200; // searchable values per endpoint
 const MAX_LEAVES = 300; // values taken from one body
 const FOUND_VALUE = 120;
+const SECRET_FIELD_RE = /^(?:.*\.)?(pass(word|phrase)?|pwd|secret|otp|totp|mfa(_?code)?|two_?factor_?code|2fa_?code|verification_?code|challenge_?code|__requestverificationtoken|_csrf|csrf_?token|xsrf_?token|authenticity_?token|access_?token|refresh_?token|id_?token|jwt(_?secret(_?key)?)?|api_?key|client_?secret|private_?key|bearer(_?token)?)$/i;
+const JWT_RE = /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g;
+const META_SECRET_NAME_RE = /(token|secret|csrf|xsrf|auth|jwt|bearer)/i;
+const INPUT_SECRET_NAME_RE = /(token|csrf|xsrf|password|secret|twofactor|otp|totp)/i;
+const AUTH_META_TAG_RE = /(token|csrf|xsrf|auth|jwt)/i;
+const AUTH_INPUT_TAG_RE = /(requestverificationtoken|csrf|xsrf|twofactor|otp|totp|password|login)/i;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -56,20 +62,20 @@ export function newNode() {
 }
 
 /** Merge one JSON value into a schema node. */
-export function mergeSchema(node, value, { keepExamples = false, depth = 0 } = {}) {
+export function mergeSchema(node, value, { keepExamples = false, depth = 0, redact = false } = {}) {
   const type = typeOf(value);
   node.n++;
   node.types[type] = (node.types[type] ?? 0) + 1;
   if (type === 'object' && depth < MAX_DEPTH) {
     for (const [key, child] of Object.entries(value)) {
       node.children[key] ??= newNode();
-      mergeSchema(node.children[key], child, { keepExamples, depth: depth + 1 });
+      mergeSchema(node.children[key], child, { keepExamples, depth: depth + 1, redact: SECRET_FIELD_RE.test(key) });
     }
   } else if (type === 'array' && depth < MAX_DEPTH) {
     node.items ??= newNode();
-    for (const item of value.slice(0, MAX_ARRAY_ITEMS)) mergeSchema(node.items, item, { keepExamples, depth: depth + 1 });
+    for (const item of value.slice(0, MAX_ARRAY_ITEMS)) mergeSchema(node.items, item, { keepExamples, depth: depth + 1, redact });
   } else if (keepExamples && type !== 'object' && type !== 'array' && node.examples.length < MAX_EXAMPLES) {
-    const text = String(value).slice(0, MAX_EXAMPLE_LENGTH);
+    const text = redact ? '[redacted]' : String(value).slice(0, MAX_EXAMPLE_LENGTH);
     if (!node.examples.includes(text)) node.examples.push(text);
   }
 }
@@ -327,7 +333,10 @@ export function addEntry(store, entry, { keepExamples = false } = {}) {
     };
     if (req) { if (req.kind === 'text') sample.reqText = clip(req.text, ctx); else sample.req = shrink(req.value, ctx); }
     if (!req && entry.reqText) sample.reqBinary = true;
-    if (res) { if (res.kind === 'text') sample.resText = clip(res.text, ctx); else sample.res = shrink(res.value, ctx); }
+    if (res) {
+      if (res.kind === 'text') sample.resText = clipHtmlWithAuth(res.text, ctx);
+      else sample.res = shrink(res.value, ctx);
+    }
     sample.cut = ctx.cut;
     (ep.samples ??= []).push(sample);
     if (ep.samples.length > MAX_SAMPLES) ep.samples.shift();
@@ -424,10 +433,70 @@ function linkChains(store, key, url, queryLeaves, bodyLeaves, extraUsed = []) {
   }
 }
 
+/** Redact JWTs and secret HTML meta/input values while preserving exact tag and field names. */
+export function redactTextSecrets(text) {
+  let out = String(text).replace(JWT_RE, '[redacted-jwt]');
+  out = out.replace(/<meta\b[^>]*>/gi, (tag) => {
+    const nameMatch = /\b(?:name|property)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(tag);
+    const metaName = nameMatch ? (nameMatch[1] ?? nameMatch[2] ?? nameMatch[3] ?? '') : '';
+    if (!META_SECRET_NAME_RE.test(metaName)) return tag;
+    return tag.replace(/\bcontent\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/i, (attr) => {
+      const quote = /=\s*(['"])/.exec(attr)?.[1] ?? '"';
+      return `content=${quote}[redacted-token]${quote}`;
+    });
+  });
+  out = out.replace(/<input\b[^>]*>/gi, (tag) => {
+    const nameMatch = /\b(?:name|id)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(tag);
+    const inputName = nameMatch ? (nameMatch[1] ?? nameMatch[2] ?? nameMatch[3] ?? '') : '';
+    if (!INPUT_SECRET_NAME_RE.test(inputName)) return tag;
+    return tag.replace(/\bvalue\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/i, (attr) => {
+      const quote = /=\s*(['"])/.exec(attr)?.[1] ?? '"';
+      return `value=${quote}[redacted-token]${quote}`;
+    });
+  });
+  return out;
+}
+
 function clip(text, ctx) {
-  if (text.length <= SAMPLE_TEXT) return text;
+  const safe = redactTextSecrets(text);
+  if (safe.length <= SAMPLE_TEXT) return safe;
   ctx.cut = true;
-  return `${text.slice(0, SAMPLE_TEXT)}...`;
+  return `${safe.slice(0, SAMPLE_TEXT)}...`;
+}
+
+function clipHtmlWithAuth(text, ctx) {
+  const raw = String(text);
+  const clipped = clip(raw, ctx);
+  if (raw.length <= SAMPLE_TEXT || !/<(?:html|head|form|meta|input)\b/i.test(raw)) return clipped;
+
+  const tail = raw.slice(SAMPLE_TEXT);
+  const extras = [];
+  const seen = new Set();
+  for (const m of tail.matchAll(/<meta\b[^>]*>/gi)) {
+    const tag = m[0];
+    const nameMatch = /\b(?:name|property)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(tag);
+    const metaName = nameMatch ? (nameMatch[1] ?? nameMatch[2] ?? nameMatch[3] ?? '') : '';
+    if (!AUTH_META_TAG_RE.test(metaName)) continue;
+    const redacted = redactTextSecrets(tag);
+    if (!clipped.includes(redacted) && !seen.has(redacted)) {
+      seen.add(redacted);
+      extras.push(redacted);
+    }
+  }
+  for (const m of tail.matchAll(/<input\b[^>]*>/gi)) {
+    const tag = m[0];
+    const nameMatch = /\b(?:name|id)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(tag);
+    const inputName = nameMatch ? (nameMatch[1] ?? nameMatch[2] ?? nameMatch[3] ?? '') : '';
+    if (!AUTH_INPUT_TAG_RE.test(inputName)) continue;
+    const redacted = redactTextSecrets(tag);
+    if (!clipped.includes(redacted) && !seen.has(redacted)) {
+      seen.add(redacted);
+      extras.push(redacted);
+    }
+  }
+  if (!extras.length) return clipped;
+  const suffix = extras.join('\n').slice(0, 1000);
+  return `${clipped}\n<!-- surveyor:auth-elements -->\n${suffix}`;
 }
 
 /** Shorten a JSON value for display: first 3 array items, 60 keys, strings of 200 characters, depth 8. Sets ctx.cut when something was left out. */
@@ -440,7 +509,10 @@ export function shrink(value, ctx = { cut: false }, depth = 0) {
     if (depth >= MAX_DEPTH) { ctx.cut = true; return '...'; }
     const entries = Object.entries(value);
     if (entries.length > SAMPLE_KEYS) ctx.cut = true;
-    return Object.fromEntries(entries.slice(0, SAMPLE_KEYS).map(([k, v]) => [k, shrink(v, ctx, depth + 1)]));
+    return Object.fromEntries(entries.slice(0, SAMPLE_KEYS).map(([k, v]) => [
+      k,
+      SECRET_FIELD_RE.test(k) && (typeof v === 'string' || typeof v === 'number') ? '[redacted]' : shrink(v, ctx, depth + 1),
+    ]));
   }
   if (typeof value === 'string' && value.length > SAMPLE_STRING) {
     ctx.cut = true;

@@ -109,3 +109,66 @@ test('same request id in two tabs does not mix, dropTab forgets a tab', async ()
   await capture.handle(2, 'Network.loadingFinished', done('r1'));
   assert.equal(entries.length, 1);
 });
+
+test('302 redirect hop emits the POST form request with Set-Cookie without bleeding onto the redirected GET', async () => {
+  const entries = [];
+  const capture = createCapture({
+    getBody: async () => ({ body: '<form><input name="Input.TwoFactorCode"></form>', base64Encoded: false }),
+    onEntry: (e) => entries.push(e),
+    wantAll: () => true,
+    analyseHeaders: () => true,
+  });
+
+  await capture.handle(1, 'Network.requestWillBeSent', {
+    requestId: 'auth1',
+    type: 'Document',
+    timestamp: 1.0,
+    request: {
+      url: 'https://portal.test/Account/Login',
+      method: 'POST',
+      postData: '__RequestVerificationToken=csrf1&Login=alice&Password=pw',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    },
+  });
+  await capture.handle(1, 'Network.responseReceivedExtraInfo', {
+    requestId: 'auth1',
+    headers: { 'Set-Cookie': 'Identity.TwoFactorUserId=abc; HttpOnly; Path=/' },
+  });
+  await capture.handle(1, 'Network.requestWillBeSent', {
+    requestId: 'auth1',
+    type: 'Document',
+    timestamp: 1.15,
+    redirectResponse: {
+      status: 302,
+      mimeType: 'text/html',
+      encodedDataLength: 128,
+      headers: { Location: '/Account/2fa/LoginWith2fa' },
+    },
+    request: {
+      url: 'https://portal.test/Account/2fa/LoginWith2fa',
+      method: 'GET',
+      headers: {},
+    },
+  });
+  await capture.handle(1, 'Network.responseReceived', {
+    requestId: 'auth1',
+    response: { status: 200, mimeType: 'text/html', headers: {} },
+  });
+  await capture.handle(1, 'Network.loadingFinished', {
+    requestId: 'auth1',
+    timestamp: 1.3,
+    encodedDataLength: 2048,
+  });
+
+  assert.equal(entries.length, 2);
+  assert.equal(entries[0].method, 'POST');
+  assert.equal(entries[0].url, 'https://portal.test/Account/Login');
+  assert.equal(entries[0].status, 302);
+  assert.equal(entries[0].reqText, '__RequestVerificationToken=csrf1&Login=alice&Password=pw');
+  assert.deepEqual(entries[0].headers.res.setCookies, ['Identity.TwoFactorUserId']);
+
+  assert.equal(entries[1].method, 'GET');
+  assert.equal(entries[1].url, 'https://portal.test/Account/2fa/LoginWith2fa');
+  assert.equal(entries[1].status, 200);
+  assert.deepEqual(entries[1].headers.res.setCookies, []);
+});

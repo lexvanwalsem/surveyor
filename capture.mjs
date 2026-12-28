@@ -40,15 +40,49 @@ export function createCapture({
     const key = `${tabId}:${p.requestId}`;
     switch (method) {
       case 'Network.requestWillBeSent': {
-        if (!API_TYPES.has(p.type) && !wantAll()) { pending.delete(key); return; }
-        if (pending.size >= MAX_PENDING) pending.delete(pending.keys().next().value);
-        const contentType = Object.entries(p.request.headers ?? {}).find(([k]) => k.toLowerCase() === 'content-type')?.[1];
-        const r = {
-          method: p.request.method, url: p.request.url, type: p.type, reqText: p.request.postData, reqMime: contentType, start: p.timestamp,
-          reqHeaders: { ...(p.request.headers ?? {}) }, resHeaders: {},
-        };
-        pending.set(key, r);
-        if (early.has(key)) { merge(r, early.get(key)); early.delete(key); }
+        let prev;
+        if (p.redirectResponse && pending.has(key)) {
+          prev = pending.get(key);
+          const redirHeaders = p.redirectResponse.headers ?? {};
+          prev.status = p.redirectResponse.status;
+          prev.resMime = p.redirectResponse.mimeType;
+          prev.resHeaders = redirHeaders;
+          if (!prev.setCookie) {
+            const sc = Object.entries(redirHeaders).find(([k]) => k.toLowerCase() === 'set-cookie')?.[1];
+            if (sc) prev.setCookie = sc;
+          }
+        }
+
+        // Update pending synchronously before any await so redirect follow-ups never collide.
+        if (!API_TYPES.has(p.type) && !wantAll()) {
+          pending.delete(key);
+        } else {
+          if (!pending.has(key) && pending.size >= MAX_PENDING) pending.delete(pending.keys().next().value);
+          const contentType = Object.entries(p.request.headers ?? {}).find(([k]) => k.toLowerCase() === 'content-type')?.[1];
+          const r = {
+            method: p.request.method, url: p.request.url, type: p.type, reqText: p.request.postData, reqMime: contentType, start: p.timestamp,
+            reqHeaders: { ...(p.request.headers ?? {}) }, resHeaders: {}, setCookie: undefined,
+          };
+          pending.set(key, r);
+          if (early.has(key)) { merge(r, early.get(key)); early.delete(key); }
+        }
+
+        if (prev) {
+          let headers;
+          if (analyseHeaders()) {
+            try {
+              headers = await summarizeHeaders(
+                { req: prev.reqHeaders, res: prev.resHeaders, setCookie: prev.setCookie },
+                { captureCustomHeaders: captureCustomHeaders(), captureLocalSession: captureLocalSession() },
+              );
+            } catch { headers = undefined; }
+          }
+          onEntry({
+            method: prev.method, url: prev.url, status: prev.status ?? 0, timeMs: (p.timestamp - prev.start) * 1000, type: prev.type,
+            size: p.redirectResponse.encodedDataLength ?? 0, reqText: prev.reqText, reqMime: prev.reqMime,
+            resText: undefined, resMime: prev.resMime, binary: false, skipped: undefined, headers,
+          });
+        }
         return;
       }
       case 'Network.requestWillBeSentExtraInfo': { // the cookies of the request are only reported here

@@ -35,8 +35,8 @@ test('same endpoint is merged, field presence and types are tracked, examples of
 
 test('examples are kept only when asked, and truncated', () => {
   const store = createStore();
-  addEntry(store, entry('https://a.example/r', { secret: 'x'.repeat(100) }), { keepExamples: true });
-  const row = flatten(Object.values(store.endpoints)[0].res).find((r) => r.path === '$.secret');
+  addEntry(store, entry('https://a.example/r', { note: 'x'.repeat(100) }), { keepExamples: true });
+  const row = flatten(Object.values(store.endpoints)[0].res).find((r) => r.path === '$.note');
   assert.equal(row.examples[0].length, 40);
 });
 
@@ -82,4 +82,47 @@ test('markdown contains the example call with url and response', () => {
   const md = toMarkdown(store);
   assert.match(md, /Example call: `POST https:\/\/a\.example\/r\?from=2026-11-01` -> 200/);
   assert.match(md, /"total": 5/);
+});
+
+test('secret fields and HTML auth tokens are redacted while preserving structure and auth tags past 4KB', () => {
+  const store = createStore();
+  const fakeJwt = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcDEF1234567890';
+  addEntry(store, {
+    method: 'POST',
+    url: 'https://portal.test/Account/2fa/LoginWith2fa',
+    status: 302,
+    timeMs: 80,
+    type: 'Document',
+    reqMime: 'application/x-www-form-urlencoded',
+    reqText: '__RequestVerificationToken=super-csrf-val&Input.TwoFactorCode=123456&Password=hunter2&Login=alice@test.nl',
+    resMime: 'application/json',
+    resText: JSON.stringify({ jwtSecretKey: 'very-secret-key', note: 'public-ok' }),
+  }, { keepExamples: true });
+
+  const postEp = Object.values(store.endpoints)[0];
+  assert.equal(postEp.samples[0].req.Password, '[redacted]');
+  assert.equal(postEp.samples[0].req['Input.TwoFactorCode'], '[redacted]');
+  assert.equal(postEp.samples[0].req.__RequestVerificationToken, '[redacted]');
+  assert.equal(postEp.samples[0].req.Login, 'alice@test.nl');
+  assert.equal(postEp.samples[0].res.jwtSecretKey, '[redacted]');
+  assert.equal(postEp.samples[0].res.note, 'public-ok');
+
+  const htmlPadding = `<div>${'x'.repeat(4500)}</div>`;
+  addEntry(store, {
+    method: 'GET',
+    url: 'https://portal.test/Account/',
+    status: 200,
+    timeMs: 60,
+    type: 'Document',
+    resMime: 'text/html',
+    resText: `<html><head><meta name='spas:token' content='${fakeJwt}' /></head><body>${htmlPadding}<form><input name="__RequestVerificationToken" type="hidden" value="late-csrf-token" /></form></body></html>`,
+  }, { keepExamples: true });
+
+  const getEp = Object.values(store.endpoints).find((e) => e.method === 'GET');
+  assert.ok(getEp.samples[0].resText.includes("name='spas:token' content='[redacted-token]'"));
+  assert.ok(!getEp.samples[0].resText.includes(fakeJwt));
+  assert.ok(getEp.samples[0].resText.includes('surveyor:auth-elements'));
+  assert.ok(getEp.samples[0].resText.includes('name="__RequestVerificationToken"'));
+  assert.ok(getEp.samples[0].resText.includes('value="[redacted-token]"'));
+  assert.ok(!getEp.samples[0].resText.includes('late-csrf-token'));
 });
