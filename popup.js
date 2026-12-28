@@ -1,5 +1,5 @@
 import { exportStore, toMarkdown } from './recorder.mjs';
-import { sendToForge } from './forge.mjs';
+import { DEFAULT_FORGE_URL, FORGE_PROTOCOL_URL, sendToForge, waitForForge } from './forge.mjs';
 
 const $ = (id) => document.getElementById(id);
 const send = (msg) => chrome.runtime.sendMessage(msg);
@@ -100,23 +100,45 @@ $('json').onclick = async () => {
   const res = await send({ type: 'get', tabId: tab.id });
   download(`endpoints-${stamp()}.json`, JSON.stringify(exportStore(res.store, { includeLocalSession: Boolean(res.captureLocalSession) }), null, 2), 'application/json');
 };
+function triggerForgeProtocol() {
+  const a = document.createElement('a');
+  a.href = FORGE_PROTOCOL_URL;
+  a.style.display = 'none';
+  document.body.append(a);
+  a.click();
+  a.remove();
+}
+
 $('forge').onclick = async () => {
+  const btn = $('forge');
   $('error').textContent = '';
-  const res = await send({ type: 'get', tabId: tab.id });
-  const exported = exportStore(res.store, { includeLocalSession: Boolean(res.captureLocalSession) });
-  const sent = await sendToForge(exported);
-  if (!sent.ok) {
-    $('error').textContent = sent.error;
-    return;
+  btn.disabled = true;
+  try {
+    const res = await send({ type: 'get', tabId: tab.id });
+    const exported = exportStore(res.store, { includeLocalSession: Boolean(res.captureLocalSession) });
+    let sent = await sendToForge(exported);
+    if (!sent.ok && sent.error.startsWith('Could not reach Forge Studio')) {
+      btn.textContent = 'Starting Forge...';
+      triggerForgeProtocol();
+      const online = await waitForForge({ url: DEFAULT_FORGE_URL, timeoutMs: 6500 });
+      if (online) sent = await sendToForge(exported);
+    }
+    if (!sent.ok) {
+      $('error').textContent = sent.error;
+      return;
+    }
+    const [existing] = await chrome.tabs.query({ url: `${sent.url}/*` });
+    if (existing) {
+      await chrome.tabs.update(existing.id, { active: true });
+      await chrome.windows.update(existing.windowId, { focused: true });
+    } else {
+      await chrome.tabs.create({ url: sent.url });
+    }
+    window.close();
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Send to Forge';
   }
-  const [existing] = await chrome.tabs.query({ url: `${sent.url}/*` });
-  if (existing) {
-    await chrome.tabs.update(existing.id, { active: true });
-    await chrome.windows.update(existing.windowId, { focused: true });
-  } else {
-    await chrome.tabs.create({ url: sent.url });
-  }
-  window.close();
 };
 $('clear').onclick = async () => { await send({ type: 'clear' }); await render(); };
 
