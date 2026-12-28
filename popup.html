@@ -46,8 +46,11 @@
   details { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 10px; }
   summary { cursor: pointer; color: var(--muted); }
   details[open] summary { margin-bottom: 10px; }
-  .note { font-size: 12.5px; margin: 4px 0 12px; }
-  .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  details label { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 8px; line-height: 1.35; cursor: pointer; }
+  details label input[type=checkbox] { flex: none; margin: 3px 0 0; }
+  .note { font-size: 12.5px; line-height: 1.45; margin: 6px 0 12px; }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .row button { width: 100%; }
   .err { color: var(--danger); margin-top: 6px; }
 </style>
 </head>
