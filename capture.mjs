@@ -16,8 +16,17 @@ const READABLE = /json|text|xml|html|javascript|csv|yaml|x-www-form-urlencoded|g
  * onEntry({ method, url, status, timeMs, type, size, reqText, reqMime, resText, resMime, binary, skipped, headers })
  * wantAll(): when true every request type is recorded, otherwise only XHR and fetch calls.
  * analyseHeaders(): when true the headers of each call are summarised into entry.headers.
+ * captureCustomHeaders(): opt-in local capture of non-secret custom request header values.
+ * captureLocalSession(): opt-in local capture of auth/cookie/token header values in a separate block.
  */
-export function createCapture({ getBody, onEntry, wantAll = () => false, analyseHeaders = () => false }) {
+export function createCapture({
+  getBody,
+  onEntry,
+  wantAll = () => false,
+  analyseHeaders = () => false,
+  captureCustomHeaders = () => false,
+  captureLocalSession = () => false,
+}) {
   const pending = new Map();
   const early = new Map(); // extra info that arrived before the request itself
   const MAX_PENDING = 5000;
@@ -88,7 +97,12 @@ export function createCapture({ getBody, onEntry, wantAll = () => false, analyse
         }
         let headers;
         if (analyseHeaders()) {
-          try { headers = await summarizeHeaders({ req: r.reqHeaders, res: r.resHeaders, setCookie: r.setCookie }); } catch { headers = undefined; }
+          try {
+            headers = await summarizeHeaders(
+              { req: r.reqHeaders, res: r.resHeaders, setCookie: r.setCookie },
+              { captureCustomHeaders: captureCustomHeaders(), captureLocalSession: captureLocalSession() },
+            );
+          } catch { headers = undefined; }
         }
         onEntry({
           method: r.method, url: r.url, status: r.status ?? 0, timeMs: (p.timestamp - r.start) * 1000, type: r.type, size,

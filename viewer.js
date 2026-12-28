@@ -1,5 +1,5 @@
 // Full page view of the recording: search, filter, sort, per-endpoint detail and export.
-import { createStore, flatten, formatBytes, toMarkdown } from './recorder.mjs';
+import { createStore, exportStore, flatten, formatBytes, toMarkdown } from './recorder.mjs';
 import { devNotes } from './headers.mjs';
 import { GRAPH, buildGraph, buildRouteTree, buildStepGraph, describeFlow, detectPolling, endpointLabel, getSteps, isApiCall, lineage, nestCalls } from './flow.mjs';
 
@@ -686,10 +686,13 @@ $('apiList').onchange = (e) => { state.apiList = e.target.checked; render(); };
 $('errorsOnly').onchange = (e) => { state.errorsOnly = e.target.checked; render(); };
 $('withBody').onchange = (e) => { state.withBody = e.target.checked; render(); };
 $('exportMd').onclick = () => download(`endpoints-${stamp()}.md`, toMarkdown(store, visible().map((ep) => ep.key)), 'text/markdown');
-$('exportJson').onclick = () => {
-  const keep = new Set(visible().map((ep) => ep.key));
-  const subset = { ...store, endpoints: Object.fromEntries(Object.entries(store.endpoints).filter(([k]) => keep.has(k))) };
-  download(`endpoints-${stamp()}.json`, JSON.stringify(subset, null, 2), 'application/json');
+$('exportJson').onclick = async () => {
+  const { settings } = await chrome.storage.local.get('settings');
+  const exported = exportStore(store, {
+    only: visible().map((ep) => ep.key),
+    includeLocalSession: Boolean(settings?.captureLocalSession),
+  });
+  download(`endpoints-${stamp()}.json`, JSON.stringify(exported, null, 2), 'application/json');
 };
 $('clear').onclick = async () => {
   if (!confirm('Delete the whole recording? Export it first if you still need it.')) return;

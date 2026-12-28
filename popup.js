@@ -1,4 +1,4 @@
-import { toMarkdown } from './recorder.mjs';
+import { exportStore, toMarkdown } from './recorder.mjs';
 
 const $ = (id) => document.getElementById(id);
 const send = (msg) => chrome.runtime.sendMessage(msg);
@@ -27,6 +27,7 @@ async function render() {
   $('toggle').classList.toggle('primary', !s.recording);
   if (document.activeElement !== $('examples')) $('examples').checked = s.keepExamples;
   if (document.activeElement !== $('headers')) $('headers').checked = s.analyseHeaders;
+  if (document.activeElement !== $('localSession')) $('localSession').checked = Boolean(s.captureLocalSession);
 
   const line = document.createDocumentFragment();
   if (s.recording) line.append(Object.assign(document.createElement('span'), { className: 'rec-dot' }));
@@ -62,9 +63,15 @@ $('mark').onclick = markCurrentStep;
 $('stepLabel').onkeydown = (e) => { if (e.key === 'Enter') markCurrentStep(); };
 
 $('reload').onclick = () => chrome.tabs.reload(tab.id);
-const saveSettings = () => send({ type: 'setSettings', keepExamples: $('examples').checked, analyseHeaders: $('headers').checked });
+const saveSettings = () => send({
+  type: 'setSettings',
+  keepExamples: $('examples').checked,
+  analyseHeaders: $('headers').checked,
+  captureLocalSession: $('localSession').checked,
+});
 $('examples').onchange = saveSettings;
 $('headers').onchange = saveSettings;
+$('localSession').onchange = saveSettings;
 
 $('open').onclick = async () => {
   const url = chrome.runtime.getURL('viewer.html');
@@ -88,7 +95,10 @@ function download(name, text, type) {
 const stamp = () => new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
 
 $('md').onclick = async () => download(`endpoints-${stamp()}.md`, toMarkdown((await send({ type: 'get', tabId: tab.id })).store), 'text/markdown');
-$('json').onclick = async () => download(`endpoints-${stamp()}.json`, JSON.stringify((await send({ type: 'get', tabId: tab.id })).store, null, 2), 'application/json');
+$('json').onclick = async () => {
+  const res = await send({ type: 'get', tabId: tab.id });
+  download(`endpoints-${stamp()}.json`, JSON.stringify(exportStore(res.store, { includeLocalSession: Boolean(res.captureLocalSession) }), null, 2), 'application/json');
+};
 $('clear').onclick = async () => { await send({ type: 'clear' }); await render(); };
 
 await render();

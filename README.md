@@ -62,7 +62,7 @@ Surveyor is built around that second half:
 - **Data flow per step** shows where a value comes from and where it is used again, explained in plain sentences.
 - **Search by value** finds the endpoint and field behind anything you can see on screen.
 - **Real examples of every kind of body**, not only JSON: HTML, XML, form data and plain text too.
-- **Privacy by design**: cookie and token values are never stored, and everything stays on your computer.
+- **Privacy by design**: cookie and token values are never stored by default, and everything stays on your computer. An opt-in toggle lets you capture local session headers for local replay or API client generation.
 
 Use it next to a spec generator or instead of one. An OpenAPI export is on the list below.
 
