@@ -266,6 +266,15 @@ export function addEntry(store, entry, { keepExamples = false } = {}) {
     ep.sizeMax = Math.max(ep.sizeMax ?? 0, entry.size);
   }
   for (const name of url.searchParams.keys()) ep.query[name] = (ep.query[name] ?? 0) + 1;
+  if (keepExamples) {
+    for (const [name, value] of url.searchParams) {
+      const sampleVal = String(value).slice(0, MAX_EXAMPLE_LENGTH);
+      if (!sampleVal) continue;
+      ep.queryExamples ??= {};
+      const list = (ep.queryExamples[name] ??= []);
+      if (list.length < MAX_EXAMPLES && !list.includes(sampleVal)) list.push(sampleVal);
+    }
+  }
   if (entry.reqText) bump(ep.reqTypes, normalizeMime(entry.reqMime));
   if (entry.resMime) bump(ep.resTypes, normalizeMime(entry.resMime));
   if (subs.length) {
@@ -278,6 +287,19 @@ export function addEntry(store, entry, { keepExamples = false } = {}) {
     for (const n of hs.req.names) bumpCapped(ep.reqHeaders, n);
     for (const n of hs.res.names) bumpCapped(ep.resHeaders, n);
     for (const [n, v] of Object.entries(hs.req.safe)) bumpValue(ep.safeHeaders, `request ${n}`, v);
+    if (hs.req.custom) {
+      ep.customHeaders ??= {};
+      for (const [n, v] of Object.entries(hs.req.custom)) bumpValue(ep.customHeaders, n, v);
+    }
+    if (hs.localSession) {
+      store.localSession ??= {};
+      const hostSession = (store.localSession[url.host] ??= {});
+      if (hs.localSession.authorization) hostSession.authorization = hs.localSession.authorization;
+      if (hs.localSession.cookies) hostSession.cookies = { ...(hostSession.cookies ?? {}), ...hs.localSession.cookies };
+      if (hs.localSession.tokenHeaders) hostSession.tokenHeaders = { ...(hostSession.tokenHeaders ?? {}), ...hs.localSession.tokenHeaders };
+      if (hs.localSession.setCookies) hostSession.setCookies = { ...(hostSession.setCookies ?? {}), ...hs.localSession.setCookies };
+      hostSession.updatedAt = new Date().toISOString();
+    }
     for (const [n, v] of Object.entries(hs.res.safe)) bumpValue(ep.safeHeaders, `response ${n}`, v);
     if (hs.req.auth) bump(ep.auth, hs.req.auth);
     if (hs.res.www) bump(ep.auth, `challenge: ${hs.res.www}`);
@@ -517,4 +539,36 @@ export function toMarkdown(store, only) {
     if (ep.res) lines.push('Response fields', '', ...table(ep.res), '');
   }
   return `${lines.join('\n')}\n`;
+}
+
+/**
+ * Produce a versioned JSON export for downstream tools (such as Surveyor Forge).
+ * Filters endpoints, calls, and chains consistently when `only` is supplied, omits internal `valueIndex`,
+ * and excludes `localSession` unless `includeLocalSession` is explicitly true.
+ */
+export function exportStore(store, { only, includeLocalSession = false, surveyorVersion = '0.16.0' } = {}) {
+  const keep = only ? new Set(only) : null;
+  const endpoints = Object.fromEntries(
+    Object.entries(store.endpoints ?? {}).filter(([k]) => !keep || keep.has(k)),
+  );
+  const calls = (store.calls ?? []).filter((c) => !keep || keep.has(c.key));
+  const chains = Object.fromEntries(
+    Object.entries(store.chains ?? {}).filter(([, c]) => !keep || (keep.has(c.from.key) && keep.has(c.to.key))),
+  );
+  const hosts = new Set(Object.values(endpoints).map((ep) => ep.host));
+  const filteredLocalSession = includeLocalSession && store.localSession
+    ? Object.fromEntries(Object.entries(store.localSession).filter(([host]) => !keep || hosts.has(host)))
+    : null;
+  return {
+    schemaVersion: 1,
+    surveyorVersion,
+    exportedAt: new Date().toISOString(),
+    started: store.started,
+    steps: store.steps ?? [],
+    navs: store.navs ?? [],
+    endpoints,
+    calls,
+    chains,
+    ...(filteredLocalSession && Object.keys(filteredLocalSession).length ? { localSession: filteredLocalSession } : {}),
+  };
 }

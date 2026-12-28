@@ -57,10 +57,11 @@ export function parseSetCookie(text) {
 /**
  * Summarise the headers of one call.
  * req/res: header objects as the browser reports them. setCookie: the Set-Cookie lines (separate event, may be undefined).
- * -> { req: { names, safe, auth, cookies }, res: { names, safe, rels, www, setCookies, location },
- *      tokensIn: [{ where, hash }], tokensOut: [{ where, hash }] }   (no cookie or token value is in the result)
+ * options: opt-in local capture flags (both default false to preserve privacy by default).
+ * -> { req: { names, safe, auth, cookies, custom? }, res: { names, safe, rels, www, setCookies, location },
+ *      tokensIn: [{ where, hash }], tokensOut: [{ where, hash }], localSession? }
  */
-export async function summarizeHeaders({ req, res, setCookie } = {}) {
+export async function summarizeHeaders({ req, res, setCookie } = {}, { captureCustomHeaders = false, captureLocalSession = false } = {}) {
   const rq = lower(req);
   const rs = lower(res);
   const tokensIn = [];
@@ -69,7 +70,14 @@ export async function summarizeHeaders({ req, res, setCookie } = {}) {
 
   // request
   const request = { names: Object.keys(rq).filter((n) => !NOISE_REQUEST.test(n) && n !== 'cookie'), safe: {}, auth: '', cookies: [] };
-  for (const n of Object.keys(rq)) if (SAFE_REQUEST.has(n)) request.safe[n] = cut(rq[n]);
+  const custom = captureCustomHeaders ? {} : null;
+  const sessionCookies = {};
+  const tokenHeaders = {};
+  for (const n of Object.keys(rq)) {
+    if (SAFE_REQUEST.has(n)) request.safe[n] = cut(rq[n]);
+    else if (custom && !NOISE_REQUEST.test(n) && n !== 'cookie' && n !== 'authorization' && !TOKENISH.test(n)) custom[n] = cut(rq[n]);
+  }
+  if (custom && Object.keys(custom).length) request.custom = custom;
   if (rq.authorization) {
     const m = /^(\S+)\s+(.+)$/.exec(rq.authorization);
     const scheme = m ? m[1] : 'custom';
@@ -78,15 +86,18 @@ export async function summarizeHeaders({ req, res, setCookie } = {}) {
   }
   for (const [name, value] of parseCookieHeader(rq.cookie)) {
     request.cookies.push(name);
+    if (captureLocalSession && value) sessionCookies[name] = value;
     await add(tokensIn, `header cookie ${name}`, value);
   }
   for (const n of Object.keys(rq)) {
     if (n === 'authorization' || n === 'cookie' || NOT_A_TOKEN.test(n) || !TOKENISH.test(n)) continue;
+    if (captureLocalSession && rq[n]) tokenHeaders[n] = rq[n];
     await add(tokensIn, `header ${n}`, rq[n]);
   }
 
   // response
   const response = { names: Object.keys(rs).filter((n) => !NOISE_RESPONSE.test(n) && n !== 'set-cookie'), safe: {}, rels: [], www: '', setCookies: [], location: '' };
+  const sessionSetCookies = {};
   for (const n of Object.keys(rs)) if (SAFE_RESPONSE.has(n)) response.safe[n] = cut(rs[n]);
   // only the kind of an ETag (weak or strong) and the type of a download are kept, not the values
   if (rs.etag) response.safe.etag = /^W\//.test(rs.etag) ? 'weak' : 'strong';
@@ -98,13 +109,23 @@ export async function summarizeHeaders({ req, res, setCookie } = {}) {
   }
   for (const [name, value] of parseSetCookie(setCookie ?? rs['set-cookie'])) {
     response.setCookies.push(name);
+    if (captureLocalSession && value) sessionSetCookies[name] = value;
     await add(tokensOut, `set-cookie ${name}`, value);
   }
   for (const n of Object.keys(rs)) {
     if (n === 'set-cookie' || NOT_A_TOKEN.test(n) || !TOKENISH.test(n)) continue;
     await add(tokensOut, `header ${n}`, rs[n]);
   }
-  return { req: request, res: response, tokensIn, tokensOut };
+  const result = { req: request, res: response, tokensIn, tokensOut };
+  if (captureLocalSession) {
+    const localSession = {};
+    if (rq.authorization) localSession.authorization = rq.authorization;
+    if (Object.keys(sessionCookies).length) localSession.cookies = sessionCookies;
+    if (Object.keys(tokenHeaders).length) localSession.tokenHeaders = tokenHeaders;
+    if (Object.keys(sessionSetCookies).length) localSession.setCookies = sessionSetCookies;
+    if (Object.keys(localSession).length) result.localSession = localSession;
+  }
+  return result;
 }
 
 const PAGE_PARAMS = /^(page|pages?_?(size|number|index)|per_?page|limit|offset|skip|take|cursor|after|before|start|count|size|pos)$/i;
