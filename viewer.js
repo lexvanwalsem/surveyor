@@ -1,5 +1,6 @@
 // Full page view of the recording: search, filter, sort, per-endpoint detail and export.
 import { createStore, exportStore, flatten, formatBytes, toMarkdown } from './recorder.mjs';
+import { sendToForge } from './forge.mjs';
 import { devNotes } from './headers.mjs';
 import { GRAPH, buildGraph, buildRouteTree, buildStepGraph, describeFlow, detectPolling, endpointLabel, getSteps, isApiCall, lineage, nestCalls } from './flow.mjs';
 
@@ -693,6 +694,28 @@ $('exportJson').onclick = async () => {
     includeLocalSession: Boolean(settings?.captureLocalSession),
   });
   download(`endpoints-${stamp()}.json`, JSON.stringify(exported, null, 2), 'application/json');
+};
+$('sendForge').onclick = async (e) => {
+  const btn = e.currentTarget;
+  const { settings } = await chrome.storage.local.get('settings');
+  const exported = exportStore(store, {
+    only: visible().map((ep) => ep.key),
+    includeLocalSession: Boolean(settings?.captureLocalSession),
+  });
+  const sent = await sendToForge(exported);
+  if (!sent.ok) {
+    alert(sent.error);
+    return;
+  }
+  btn.textContent = 'Sent to Forge';
+  setTimeout(() => { btn.textContent = 'Send to Forge'; }, 1600);
+  const [existing] = await chrome.tabs.query({ url: `${sent.url}/*` });
+  if (existing) {
+    await chrome.tabs.update(existing.id, { active: true });
+    await chrome.windows.update(existing.windowId, { focused: true });
+  } else {
+    await chrome.tabs.create({ url: sent.url });
+  }
 };
 $('clear').onclick = async () => {
   if (!confirm('Delete the whole recording? Export it first if you still need it.')) return;

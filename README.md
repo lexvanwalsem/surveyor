@@ -64,7 +64,7 @@ Surveyor is built around that second half:
 - **Real examples of every kind of body**, not only JSON: HTML, XML, form data and plain text too.
 - **Privacy by design**: cookie and token values are never stored by default, and everything stays on your computer. An opt-in toggle lets you capture local session headers for local replay or API client generation.
 
-Use it next to a spec generator or instead of one. An OpenAPI export is on the list below.
+Use it next to a spec generator or instead of one. To turn a recording directly into typed SDKs, MCP servers, OpenAPI 3.1 specs, or Python clients, pair Surveyor with [Surveyor Forge](https://github.com/lexvanwalsem/surveyor-forge) using the one-click **Send to Forge** button (sends only to your local `http://127.0.0.1:4177` when clicked).
 
 ## Why use it
 

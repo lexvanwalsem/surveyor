@@ -1,4 +1,5 @@
 import { exportStore, toMarkdown } from './recorder.mjs';
+import { sendToForge } from './forge.mjs';
 
 const $ = (id) => document.getElementById(id);
 const send = (msg) => chrome.runtime.sendMessage(msg);
@@ -98,6 +99,24 @@ $('md').onclick = async () => download(`endpoints-${stamp()}.md`, toMarkdown((aw
 $('json').onclick = async () => {
   const res = await send({ type: 'get', tabId: tab.id });
   download(`endpoints-${stamp()}.json`, JSON.stringify(exportStore(res.store, { includeLocalSession: Boolean(res.captureLocalSession) }), null, 2), 'application/json');
+};
+$('forge').onclick = async () => {
+  $('error').textContent = '';
+  const res = await send({ type: 'get', tabId: tab.id });
+  const exported = exportStore(res.store, { includeLocalSession: Boolean(res.captureLocalSession) });
+  const sent = await sendToForge(exported);
+  if (!sent.ok) {
+    $('error').textContent = sent.error;
+    return;
+  }
+  const [existing] = await chrome.tabs.query({ url: `${sent.url}/*` });
+  if (existing) {
+    await chrome.tabs.update(existing.id, { active: true });
+    await chrome.windows.update(existing.windowId, { focused: true });
+  } else {
+    await chrome.tabs.create({ url: sent.url });
+  }
+  window.close();
 };
 $('clear').onclick = async () => { await send({ type: 'clear' }); await render(); };
 
