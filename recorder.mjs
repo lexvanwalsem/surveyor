@@ -546,7 +546,7 @@ export function toMarkdown(store, only) {
  * Filters endpoints, calls, and chains consistently when `only` is supplied, omits internal `valueIndex`,
  * and excludes `localSession` unless `includeLocalSession` is explicitly true.
  */
-export function exportStore(store, { only, includeLocalSession = false, surveyorVersion = '0.17.0' } = {}) {
+export function exportStore(store, { only, includeLocalSession = false, surveyorVersion = '0.18.0' } = {}) {
   const keep = only ? new Set(only) : null;
   const endpoints = Object.fromEntries(
     Object.entries(store.endpoints ?? {}).filter(([k]) => !keep || keep.has(k)),
